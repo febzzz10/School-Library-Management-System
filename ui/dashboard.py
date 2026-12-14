@@ -33,11 +33,22 @@ class DashboardPage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
+        self.setObjectName("dashboardPage")
+        self.setStyleSheet(f"#dashboardPage {{ background: {COLORS['background']}; }}")
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setStyleSheet(
+            f"QScrollArea {{ background: {COLORS['background']}; border: none; }}"
+            f"QScrollArea > QWidget > QWidget {{ background: {COLORS['background']}; }}"
+        )
         outer.addWidget(scroll)
 
         container = QWidget()
+        container.setObjectName("dashboardContainer")
+        container.setStyleSheet(
+            f"#dashboardContainer {{ background: {COLORS['background']}; }}"
+        )
         scroll.setWidget(container)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(28, 24, 28, 24)
@@ -59,7 +70,6 @@ class DashboardPage(QWidget):
             ("total_students", "Total Students", COLORS["text_primary"]),
             ("pending_returns", "Pending Returns", COLORS["warning"]),
             ("overdue_books", "Overdue Books", COLORS["danger"]),
-            ("low_stock_books", "Low Stock Books", COLORS["warning"]),
         ]
         grid = QGridLayout()
         grid.setSpacing(14)

@@ -52,7 +52,7 @@ After running `build_exe.bat`, build the installer:
 
 1. Open `installer.iss` in Inno Setup
 2. Click **Build** → **Compile**
-3. The installer is created at `installer\SchoolLibraryManagement_Setup_1.0.0.exe`
+3. The installer is created at `installer\SchoolLibraryManagement_Setup_1.0.1.exe`
 
 Or compile from the command line:
 
@@ -77,7 +77,6 @@ pyinstaller --noconfirm --clean --onefile --windowed ^
   --icon "assets\icons\app_icon.ico" ^
   --add-data "assets;assets" ^
   --add-data "database\schema.sql;database" ^
-  --add-data "database\library.db;database" ^
   --hidden-import "PySide6" --hidden-import "openpyxl" ^
   main.py
 ```

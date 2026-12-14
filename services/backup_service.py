@@ -26,6 +26,14 @@ def _timestamp_for_filename() -> str:
     return datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 
 
+def _resolve_dir(path, default) -> str:
+    """Resolve a folder setting; relative paths live under the app data dir."""
+    target = path or default
+    if not os.path.isabs(target):
+        target = os.path.join(config.DATA_DIR, target)
+    return target
+
+
 def backup_database(directory: str = None) -> str:
     """Copy the live database to a timestamped file in the backups folder.
 
@@ -35,22 +43,26 @@ def backup_database(directory: str = None) -> str:
     if not os.path.exists(config.DATABASE_PATH):
         raise ServiceError("No database file found to back up.")
 
-    target_dir = directory or _backup_folder or config.BACKUPS_DIR
+    target_dir = _resolve_dir(directory or _backup_folder, config.BACKUPS_DIR)
     os.makedirs(target_dir, exist_ok=True)
     filename = f"library_backup_{_timestamp_for_filename()}.db"
     dest = os.path.join(target_dir, filename)
 
+    source = backup_conn = None
     try:
         source = sqlite3.connect(config.DATABASE_PATH)
         backup_conn = sqlite3.connect(dest)
         with backup_conn:
             source.backup(backup_conn)
-        backup_conn.close()
-        source.close()
     except sqlite3.Error as exc:
         raise ServiceError(
             "Backup failed. Please check folder permission."
         ) from exc
+    finally:
+        if backup_conn is not None:
+            backup_conn.close()
+        if source is not None:
+            source.close()
 
     utils.set_setting("last_backup_at", utils.now_timestamp())
     utils.log_activity("DB_BACKUP", f"Database backup created: {dest}")
@@ -107,10 +119,22 @@ def restore_database(backup_path: str) -> str:
             )
             shutil.copy2(config.DATABASE_PATH, safety_path)
 
-    # 3) Replace the live database file.
+    # 3) Replace the live database file only after a complete copy, and drop
+    #    stale WAL sidecars so they are not replayed onto the restored file.
+    temp_path = config.DATABASE_PATH + ".restore-tmp"
     try:
-        shutil.copy2(backup_path, config.DATABASE_PATH)
+        shutil.copy2(backup_path, temp_path)
+        for suffix in ("-wal", "-shm"):
+            sidecar = config.DATABASE_PATH + suffix
+            if os.path.exists(sidecar):
+                os.remove(sidecar)
+        os.replace(temp_path, config.DATABASE_PATH)
     except OSError as exc:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
         raise ServiceError(
             "Restore failed while replacing the database file."
         ) from exc
@@ -133,20 +157,6 @@ def restore_database(backup_path: str) -> str:
 
     utils.log_activity("DB_RESTORE", f"Database restored from: {backup_path}")
     return safety_path
-
-
-def list_backups(directory: str = None):
-    """Return available .db backup files, newest first."""
-    target_dir = directory or _backup_folder or config.BACKUPS_DIR
-    if not os.path.isdir(target_dir):
-        return []
-    entries = []
-    for name in os.listdir(target_dir):
-        if name.lower().endswith(".db"):
-            full = os.path.join(target_dir, name)
-            entries.append((full, os.path.getmtime(full)))
-    entries.sort(key=lambda item: item[1], reverse=True)
-    return [path for path, _ in entries]
 
 
 def last_backup_display() -> str:

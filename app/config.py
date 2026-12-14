@@ -43,7 +43,9 @@ def resource_path(relative_path: str) -> str:
 # ---------------------------------------------------------------------------
 APP_NAME = "School Library Management System"
 APP_VERSION = "1.0.1"
-BUILD_DATE = "2026-07-13"
+
+# UI: cap rows rendered per table to keep search responsive at large volumes.
+MAX_TABLE_ROWS = 500
 
 # Writable data (database, exports, backups)
 DATA_DIR = get_app_data_dir()
@@ -70,11 +72,6 @@ REQUIRED_DIRS = [DATABASE_DIR, EXPORTS_DIR, BACKUPS_DIR]
 STATUS_ACTIVE = "ACTIVE"
 STATUS_INACTIVE = "INACTIVE"
 
-ISSUE_STATUS_ISSUED = "ISSUED"
-ISSUE_STATUS_RETURNED = "RETURNED"
-ISSUE_STATUS_LOST = "LOST"
-ISSUE_STATUS_DAMAGED = "DAMAGED"
-
 # ---------------------------------------------------------------------------
 # Default settings (mirrors schema.sql defaults; used as a fallback)
 # ---------------------------------------------------------------------------
@@ -82,7 +79,6 @@ DEFAULT_SETTINGS = {
     "school_name": "ABC Public School",
     "library_name": "School Library",
     "default_due_days": "7",
-    "low_stock_limit": "2",
     "backup_path": "backups",
     "export_path": "exports",
 }

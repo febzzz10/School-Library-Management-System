@@ -32,12 +32,16 @@ def db_path():
     orig_db_path = config.DATABASE_PATH
     orig_db_dir = config.DATABASE_DIR
     orig_exports_dir = config.EXPORTS_DIR
+    orig_backups_dir = config.BACKUPS_DIR
 
     config.DATA_DIR = tmp_dir
     config.DATABASE_DIR = tmp_dir
     config.DATABASE_PATH = tmp_db
     config.EXPORTS_DIR = os.path.join(tmp_dir, "exports")
-    config.REQUIRED_DIRS = [config.DATABASE_DIR, config.EXPORTS_DIR]
+    config.BACKUPS_DIR = os.path.join(tmp_dir, "backups")
+    config.REQUIRED_DIRS = [
+        config.DATABASE_DIR, config.EXPORTS_DIR, config.BACKUPS_DIR
+    ]
 
     # Initialise the database schema on the temp DB.
     database.initialize_database()
@@ -49,7 +53,8 @@ def db_path():
     config.DATABASE_PATH = orig_db_path
     config.DATABASE_DIR = orig_db_dir
     config.EXPORTS_DIR = orig_exports_dir
-    config.REQUIRED_DIRS = [orig_db_dir, orig_exports_dir]
+    config.BACKUPS_DIR = orig_backups_dir
+    config.REQUIRED_DIRS = [orig_db_dir, orig_exports_dir, orig_backups_dir]
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -68,7 +73,6 @@ def fresh_db(db_path):
     utils.set_setting("school_name", "ABC Public School")
     utils.set_setting("library_name", "School Library")
     utils.set_setting("default_due_days", "7")
-    utils.set_setting("low_stock_limit", "2")
     utils.set_setting("backup_path", "backups")
     utils.set_setting("export_path", "exports")
     yield db_path

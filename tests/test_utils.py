@@ -39,14 +39,6 @@ class TestDateHelpers:
     def test_format_display_date_none(self):
         assert utils.format_display_date(None) == "-"
 
-    def test_add_days(self):
-        result = utils.add_days("2026-07-01", 7)
-        assert result == "2026-07-08"
-
-    def test_add_days_negative(self):
-        result = utils.add_days("2026-07-08", -3)
-        assert result == "2026-07-05"
-
     def test_overdue_days_zero_when_not_overdue(self):
         assert utils.overdue_days("2099-12-31") == 0
 
@@ -59,6 +51,20 @@ class TestDateHelpers:
 
     def test_overdue_days_empty(self):
         assert utils.overdue_days("") == 0
+
+
+class TestLikePattern:
+    def test_escapes_percent(self):
+        assert utils.like_pattern("100%") == "%100\\%%"
+
+    def test_escapes_underscore(self):
+        assert utils.like_pattern("a_b") == "%a\\_b%"
+
+    def test_escapes_backslash(self):
+        assert utils.like_pattern("a\\b") == "%a\\\\b%"
+
+    def test_plain_text_unchanged(self):
+        assert utils.like_pattern("Math") == "%Math%"
 
 
 class TestRowToDict:

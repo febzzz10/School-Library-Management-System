@@ -15,7 +15,7 @@ Usage::
 """
 
 import logging
-import traceback
+
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
 
 logger = logging.getLogger(__name__)

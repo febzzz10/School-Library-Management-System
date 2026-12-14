@@ -1,7 +1,7 @@
 """Shared utility helpers: date/time, settings access, activity logging, data helpers."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from app import config, database
 
@@ -32,12 +32,6 @@ def parse_date(value: str):
         return datetime.strptime(str(value).strip()[:10], DATE_FORMAT).date()
     except (ValueError, TypeError):
         return None
-
-
-def add_days(date_str: str, days: int) -> str:
-    """Return date_str + days as a 'YYYY-MM-DD' string."""
-    base = parse_date(date_str) or datetime.now().date()
-    return (base + timedelta(days=days)).strftime(DATE_FORMAT)
 
 
 def overdue_days(due_date: str, reference: str = None) -> int:
@@ -75,14 +69,6 @@ def get_setting(key: str, default: str = None) -> str:
     if default is not None:
         return default
     return config.DEFAULT_SETTINGS.get(key, "")
-
-
-def get_setting_int(key: str, default: int = 0) -> int:
-    """Read a setting as an integer, tolerating bad values."""
-    try:
-        return int(str(get_setting(key, str(default))).strip())
-    except (ValueError, TypeError):
-        return default
 
 
 def set_setting(key: str, value) -> None:
@@ -123,6 +109,21 @@ def normalize_key(text: str) -> str:
     if not text:
         return ""
     return " ".join(str(text).strip().lower().split())
+
+
+def like_pattern(text: str) -> str:
+    """Build a ``%...%`` LIKE pattern with user wildcards escaped.
+
+    Use with ``ESCAPE '\\'`` so searching for ``%`` or ``_`` matches the
+    literal character instead of matching everything.
+    """
+    escaped = (
+        str(text or "").strip()
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    return f"%{escaped}%"
 
 
 def row_to_dict(row):

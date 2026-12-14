@@ -165,7 +165,6 @@ Tests are organized by module and cover unit, integration, and end-to-end scenar
 | 8 | Student-wise history | Returns issue history for a given student |
 | 9 | Date-wise issues | Filters by issue date range |
 | 10 | Date-wise returns | Filters by return date range |
-| 11 | Low stock | Returns books with avail <= low_stock_limit |
 
 ---
 

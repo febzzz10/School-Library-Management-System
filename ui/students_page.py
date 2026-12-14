@@ -3,7 +3,7 @@ view issue history, and Excel import/export."""
 
 import logging
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import utils
+from app import config, utils
 from services import ServiceError, excel_service, student_service
 from ui import theme
 from ui.workers import run_worker
@@ -156,13 +156,12 @@ class StudentHistoryDialog(QDialog):
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
 
-        table = QTableWidget(0, 6)
+        table = QTableWidget(0, 5)
         table.setHorizontalHeaderLabels(
-            ["Issue ID", "Book Title", "Issue Date", "Due Date", "Return Date", "Status"]
+            ["Book Title", "Issue Date", "Due Date", "Return Date", "Remarks"]
         )
         table.verticalHeader().setVisible(False)
         table.setEditTriggers(QTableWidget.NoEditTriggers)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         layout.addWidget(table)
 
         history = student_service.get_student_history(student["id"])
@@ -171,15 +170,13 @@ class StudentHistoryDialog(QDialog):
         for rec in history:
             r = table.rowCount()
             table.insertRow(r)
-            table.setItem(r, 0, QTableWidgetItem(str(rec.get("issue_id"))))
-            table.setItem(r, 1, QTableWidgetItem(rec.get("book_title") or ""))
-            table.setItem(r, 2, QTableWidgetItem(utils.format_display_date(rec.get("issue_date"))))
-            table.setItem(r, 3, QTableWidgetItem(utils.format_display_date(rec.get("due_date"))))
-            table.setItem(r, 4, QTableWidgetItem(utils.format_display_date(rec.get("return_date"))))
-            table.setCellWidget(r, 5, theme.badge_in_cell(rec.get("status") or ""))
-        for col, w in ((0, 80), (2, 120), (3, 120), (4, 120), (5, 100)):
+            table.setItem(r, 0, QTableWidgetItem(rec.get("book_title") or ""))
+            table.setItem(r, 1, QTableWidgetItem(utils.format_display_date(rec.get("issue_date"))))
+            table.setItem(r, 2, QTableWidgetItem(utils.format_display_date(rec.get("due_date"))))
+            table.setItem(r, 3, QTableWidgetItem(utils.format_display_date(rec.get("return_date"))))
+            table.setItem(r, 4, QTableWidgetItem(rec.get("remarks") or ""))
+        for col, w in ((0, 250), (1, 120), (2, 120), (3, 120), (4, 180)):
             table.setColumnWidth(col, w)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
 
         close = theme.make_button("Close", "secondary")
         close.clicked.connect(self.accept)
@@ -230,7 +227,11 @@ class StudentsPage(QWidget):
         self.search_input.setPlaceholderText(
             "Search by student ID, name, class, or division"
         )
-        self.search_input.textChanged.connect(self.refresh)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search_input.textChanged.connect(lambda _: self._search_timer.start())
         self.status_filter = QComboBox()
         self.status_filter.addItems(["All Status", "Active", "Inactive"])
         self.status_filter.currentIndexChanged.connect(self.refresh)
@@ -267,11 +268,21 @@ class StudentsPage(QWidget):
         students = student_service.get_students(
             search=self.search_input.text(), status=status
         )
-        self._populate(students)
-        self.status_label.setText(
-            "No students added yet. Click \"Add Student\" to register a student."
-            if not students else f"{len(students)} student(s) shown."
-        )
+        # shortcut: tables cap at MAX_TABLE_ROWS to stay responsive, replace
+        # with a model/view if browsing all rows at once is needed.
+        shown = students[:config.MAX_TABLE_ROWS]
+        self._populate(shown)
+        if not students:
+            self.status_label.setText(
+                "No students added yet. Click \"Add Student\" to register a student."
+            )
+        elif len(shown) < len(students):
+            self.status_label.setText(
+                f"Showing first {len(shown)} of {len(students)} student(s). "
+                "Refine your search."
+            )
+        else:
+            self.status_label.setText(f"{len(students)} student(s) shown.")
 
     def _populate(self, students):
         self.table.setUpdatesEnabled(False)

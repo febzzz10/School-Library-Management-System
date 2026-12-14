@@ -6,12 +6,10 @@ helpers. Pages import from here so the app stays visually consistent.
 """
 
 import os
-from contextlib import contextmanager
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,8 +26,7 @@ from app.config import COLORS, LOGO_PATH
 # Badge color mapping (background, text) per status label
 # ---------------------------------------------------------------------------
 _BADGE_STYLES = {
-    "Available": ("#DCFCE7", "#166534"),
-    "Low Stock": ("#FEF3C7", "#92400E"),
+    "In Stock": ("#DCFCE7", "#166534"),
     "Not Available": ("#FEE2E2", "#991B1B"),
     "Inactive": ("#E5E7EB", "#374151"),
     "ACTIVE": ("#DCFCE7", "#166534"),
@@ -289,24 +286,6 @@ class LogoLabel(QLabel):
                 return
         self.hide()
 
-    def set_size(self, size: int):
-        self.setFixedSize(size, size)
-        self._load(size)
-
-
-# ---------------------------------------------------------------------------
-# Wait cursor helper for long operations
-# ---------------------------------------------------------------------------
-@contextmanager
-def wait_cursor():
-    """Show a wait cursor while a slow synchronous operation runs."""
-    try:
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        yield
-    finally:
-        QApplication.restoreOverrideCursor()
-
-
 # ---------------------------------------------------------------------------
 # Styled message boxes (visible on dark backgrounds)
 # ---------------------------------------------------------------------------
@@ -386,7 +365,9 @@ def confirm(parent, message: str, title: str = "Please Confirm",
     box.setWindowTitle(title)
     box.setText(message)
     yes = box.addButton(ok_text, QMessageBox.AcceptRole)
-    box.addButton("Cancel", QMessageBox.RejectRole)
+    cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
     _style_message_box(box)
     box.exec()
     return box.clickedButton() is yes

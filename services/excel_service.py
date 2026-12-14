@@ -6,7 +6,6 @@ and full backups. It is never the main data store.
 
 import logging
 import os
-import time
 import zipfile
 from datetime import datetime
 
@@ -120,11 +119,11 @@ def _cell(row, headers, *names):
 def import_books(file_path: str) -> ImportSummary:
     """Import books from an Excel file. Returns an ImportSummary.
 
-    Uses normalized (title + author + category) as the unique key.
-    New books are inserted; existing books with unchanged data are skipped;
-    existing books with changed metadata or quantity are updated (preserving
-    currently issued copies). Duplicate rows within the same workbook are
-    detected and skipped.
+    Uses normalized (title + author + category) as the unique key, so changing
+    any of those creates a new book rather than editing one. New books are
+    inserted; existing books with unchanged data are skipped; existing books
+    with a changed quantity are updated (preserving currently issued copies).
+    Duplicate rows within the same workbook are detected and skipped.
     """
     summary = ImportSummary()
     workbook, worksheet = _open_workbook(file_path)
@@ -134,6 +133,11 @@ def import_books(file_path: str) -> ImportSummary:
             raise ServiceError("The Excel file appears to be empty.")
 
         seen_in_file = {}
+        books = []
+        has_price = "price" in headers
+        has_stock = any(
+            name in headers for name in ("stock no", "stock_no", "stock number")
+        )
 
         for row_number, row in enumerate(
             worksheet.iter_rows(min_row=2, values_only=True), start=2
@@ -170,28 +174,30 @@ def import_books(file_path: str) -> ImportSummary:
                 continue
             seen_in_file[book_key] = row_number
 
-            data = {
+            books.append({
+                "row": row_number,
                 "title": title,
                 "author": author,
                 "category": category,
                 "total_quantity": total,
-            }
+                "price": _cell(row, headers, "Price"),
+                "stock_no": _cell(row, headers, "Stock no", "Stock No",
+                                  "Stock Number"),
+                "has_price": has_price,
+                "has_stock": has_stock,
+            })
 
-            try:
-                result = book_service.import_book(data)
-                if result == "imported":
+        if books:
+            result = book_service.import_books_batch(books)
+            for row_number, kind, reason in result["results"]:
+                if kind == "imported":
                     summary.add_imported(row_number)
-                elif result == "updated":
-                    summary.add_updated(
-                        row_number,
-                        f"Existing book quantity/content changed."
-                    )
+                elif kind == "updated":
+                    summary.add_updated(row_number, reason)
+                elif kind == "skipped":
+                    summary.add_skip(row_number, reason)
                 else:
-                    summary.add_skip(
-                        row_number, "Book already exists and no values changed."
-                    )
-            except ServiceError as exc:
-                summary.add_error(row_number, str(exc))
+                    summary.add_error(row_number, reason)
     finally:
         workbook.close()
 
@@ -331,7 +337,7 @@ def export_books(rows=None) -> str:
     if rows is None:
         rows = book_service.get_books()
     columns = ["Book ID", "Title", "Author", "Category",
-               "Total Quantity", "Available Quantity", "Status",
+               "Total Quantity", "Available Quantity", "Stock no", "Price",
                "Created At", "Updated At"]
     table = [
         {
@@ -339,7 +345,9 @@ def export_books(rows=None) -> str:
             "category": b.get("category"),
             "total_quantity": b["total_quantity"],
             "available_quantity": b["available_quantity"],
-            "status": b["status"], "created_at": b.get("created_at"),
+            "stock_no": b.get("stock_no") or "",
+            "price": b.get("price", 0.0),
+            "created_at": b.get("created_at"),
             "updated_at": b.get("updated_at"),
         }
         for b in rows
@@ -377,7 +385,7 @@ def export_full_backup(directory: str = None) -> str:
     ws_books = workbook.active
     ws_books.title = "Books"
     book_cols = ["Book ID", "Title", "Author", "Category",
-                 "Total Quantity", "Available Quantity", "Status",
+                 "Total Quantity", "Available Quantity", "Stock no", "Price",
                  "Created At", "Updated At"]
     _write_table(ws_books, book_cols,
                  [{
@@ -385,7 +393,8 @@ def export_full_backup(directory: str = None) -> str:
                      "author": r["author"], "category": r["category"],
                      "total_quantity": r["total_quantity"],
                      "available_quantity": r["available_quantity"],
-                     "status": r["status"],
+                     "stock_no": r["stock_no"] or "",
+                     "price": r["price"],
                      "created_at": r["created_at"],
                      "updated_at": r["updated_at"],
                  } for r in database.fetch_all("SELECT * FROM books ORDER BY id")],
@@ -416,10 +425,10 @@ def export_full_backup(directory: str = None) -> str:
         1,
     )
 
-    target_dir = directory or config.BACKUPS_DIR
+    target_dir = _resolve_dir(directory, config.BACKUPS_DIR)
     os.makedirs(target_dir, exist_ok=True)
-    date_part = utils.today_str()
-    path = os.path.join(target_dir, f"library_full_backup_{date_part}.xlsx")
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    path = os.path.join(target_dir, f"library_full_backup_{stamp}.xlsx")
     try:
         workbook.save(path)
     except OSError as exc:
@@ -513,7 +522,15 @@ def _timestamped_filename(base: str, ext: str = ".xlsx") -> str:
     return f"{base}_{ts}{ext}"
 
 
+def _resolve_dir(path, default) -> str:
+    """Resolve a folder setting; relative paths live under the app data dir."""
+    target = path or default
+    if not os.path.isabs(target):
+        target = os.path.join(config.DATA_DIR, target)
+    return target
+
+
 def _export_path(filename: str) -> str:
-    folder = _export_folder or config.EXPORTS_DIR
+    folder = _resolve_dir(_export_folder, config.EXPORTS_DIR)
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, filename)

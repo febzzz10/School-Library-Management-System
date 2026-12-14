@@ -306,14 +306,39 @@ class _MigrationTestBase:
 class TestMigrationPaths:
     """Verify the correct migration path runs for each starting version."""
 
-    def test_fresh_db_starts_directly_at_v3(self, db_path):
-        """Fresh database creates v3 schema directly, no migration code runs."""
+    def test_fresh_db_starts_directly_at_v5(self, db_path):
+        """Fresh database creates v5 schema directly, no migration code runs."""
         conn = database.get_connection()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
-        assert "book_key" in {r[1] for r in conn.execute(
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(books)").fetchall()}
+        assert "stock_no" in cols
         assert "migration_audit" in {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        indexes = {r[1] for r in conn.execute("PRAGMA index_list(books)").fetchall()}
+        assert "idx_books_book_key" in indexes
+        conn.close()
+
+    def test_v0_db_with_data_upgrades_instead_of_being_stamped_current(self, db_path):
+        """A pre-versioning DB (user_version=0) must run migrations, not be
+        treated as fresh. Regression: it used to be stamped v5 with no
+        book_key column, making every book lookup fail."""
+        conn = _MigrationTestBase._make_db(db_path, user_version=0)
+        conn.execute("INSERT INTO books (title, total_quantity, available_quantity, "
+                     "status, created_at, updated_at) "
+                     "VALUES ('Math', 3, 3, 'ACTIVE', 'now', 'now')")
+        conn.commit()
+        conn.close()
+
+        database.initialize_database()
+
+        conn = database.get_connection()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
+        assert {"book_key", "price", "stock_no"} <= cols
+        row = conn.execute("SELECT title, total_quantity FROM books").fetchone()
+        assert row["title"] == "Math"
+        assert row["total_quantity"] == 3
         conn.close()
 
     def test_v1_db_runs_v1_to_v2_to_v3(self, db_path):
@@ -328,12 +353,46 @@ class TestMigrationPaths:
         database.initialize_database()
 
         conn = database.get_connection()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
-        assert "book_key" in cols
+        assert "stock_no" in cols
         conn.close()
 
-    def test_v2_db_runs_only_v2_to_v3(self, db_path):
+    def test_v1_duplicate_group_with_shared_active_issue_does_not_crash(self, db_path):
+        """Duplicate books that share an active issue must be flagged, not crash."""
+        conn = _MigrationTestBase._make_db(db_path, user_version=1)
+        conn.execute(
+            "INSERT INTO students (student_code, name, status, created_at, "
+            "updated_at) VALUES ('S1', 'Alice', 'ACTIVE', 'now', 'now')"
+        )
+        for _ in range(2):
+            conn.execute(
+                "INSERT INTO books (title, author, category, total_quantity, "
+                "available_quantity, status, created_at, updated_at) "
+                "VALUES ('Dup', 'A', 'C', 2, 0, 'ACTIVE', 'now', 'now')"
+            )
+        for book_id in (1, 2):
+            conn.execute(
+                "INSERT INTO book_issues (book_id, student_id, issue_date, "
+                "due_date, status, created_at, updated_at) "
+                "VALUES (?, 1, '2026-01-01', '2026-01-08', 'ISSUED', 'now', 'now')",
+                (book_id,),
+            )
+        conn.commit()
+        conn.close()
+
+        database.initialize_database()
+
+        conn = database.get_connection()
+        assert conn.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 2
+        audit = conn.execute(
+            "SELECT status FROM migration_audit "
+            "WHERE migration_from = 1 AND status = 'manual_review_required'"
+        ).fetchone()
+        assert audit is not None
+        conn.close()
+
+    def test_v2_db_runs_only_v2_to_v3_to_v4_to_v5(self, db_path):
         """A version-2 database skips v1→v2 and runs only v2→v3."""
         conn = _MigrationTestBase._make_db(db_path, user_version=0)
         conn.executescript("""
@@ -357,14 +416,14 @@ class TestMigrationPaths:
         database.initialize_database()
 
         conn = database.get_connection()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         book = conn.execute(
             "SELECT available_quantity FROM books WHERE id=1").fetchone()
         assert book[0] == 9  # 10 - 1 active issue
         conn.close()
 
-    def test_v3_db_runs_no_migration(self, db_path):
-        """A version-3 database runs no migration and creates no audit entries."""
+    def test_v3_db_runs_v3_to_v4_to_v5(self, db_path):
+        """A version-3 database runs v3→v4→v5 migrations."""
         conn = _MigrationTestBase._make_db(db_path, user_version=0)
         conn.executescript("""
             ALTER TABLE books ADD COLUMN book_key TEXT;
@@ -387,7 +446,9 @@ class TestMigrationPaths:
         database.initialize_database()
 
         conn = database.get_connection()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
+        assert "stock_no" in cols
         # available_quantity should NOT have been corrected.
         book = conn.execute(
             "SELECT available_quantity FROM books WHERE id=1").fetchone()

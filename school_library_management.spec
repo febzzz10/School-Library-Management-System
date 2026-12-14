@@ -13,7 +13,6 @@ datas = [
     ("assets/icons/app_icon.ico", "assets/icons"),
     ("assets/images/logo.png", "assets/images"),
     ("database/schema.sql", "database"),
-    ("database/library.db", "database"),
 ]
 
 # ---------------------------------------------------------------------------

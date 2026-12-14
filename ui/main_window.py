@@ -2,7 +2,6 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -273,7 +272,6 @@ class MainWindow(QMainWindow):
         school_name = settings.get("school_name", "").strip()
         library_name = settings.get("library_name", "").strip()
         due_days = int(settings.get("default_due_days", 7))
-        low_stock_limit = int(settings.get("low_stock_limit", 2))
 
         if school_name or library_name:
             self._refresh_top_bar()

@@ -417,7 +417,6 @@ Use cards to show key statistics.
 | Total Students | Registered students |
 | Pending Returns | Books not returned |
 | Overdue Books | Books past due date |
-| Low Stock | Books below minimum quantity |
 
 ---
 
@@ -489,7 +488,6 @@ Filters:
 - Category
 - Status
 - Availability
-- Low-stock only
 
 ---
 
@@ -517,7 +515,6 @@ Use badges for availability.
 | Status | Badge Color |
 |---|---|
 | Available | Green |
-| Low Stock | Orange |
 | Not Available | Red |
 | Inactive | Gray |
 
@@ -525,7 +522,6 @@ Example:
 
 ```text
 Available
-Low Stock
 Not Available
 Inactive
 ```
@@ -872,7 +868,6 @@ The Settings page is used to configure basic app settings.
 | School Name | Name of the school |
 | Library Name | Name of the library |
 | Default Due Days | Default return period |
-| Low Stock Limit | Quantity level for low-stock warning |
 | Export Folder | Excel report output folder |
 | Backup Folder | Backup output folder |
 | Theme | Light theme by default |

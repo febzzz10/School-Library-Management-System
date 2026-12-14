@@ -16,10 +16,10 @@ def get_students(search: str = "", status: str = None, class_name: str = None,
     params = []
 
     if search and search.strip():
-        like = f"%{search.strip()}%"
+        like = utils.like_pattern(search)
         clauses.append(
-            "(student_code LIKE ? OR name LIKE ? OR class_name LIKE ? "
-            "OR division LIKE ?)"
+            "(student_code LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' "
+            "OR class_name LIKE ? ESCAPE '\\' OR division LIKE ? ESCAPE '\\')"
         )
         params.extend([like, like, like, like])
 
@@ -54,11 +54,12 @@ def get_student(student_id: int):
 
 def get_active_students(search: str = ""):
     """Active students matching the search text (for the Issue screen)."""
-    like = f"%{search.strip()}%" if search else "%"
+    like = utils.like_pattern(search) if search else "%"
     query = (
         "SELECT * FROM students WHERE status = 'ACTIVE' AND "
-        "(student_code LIKE ? OR name LIKE ? OR class_name LIKE ? "
-        "OR division LIKE ?) ORDER BY name ASC"
+        "(student_code LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' "
+        "OR class_name LIKE ? ESCAPE '\\' OR division LIKE ? ESCAPE '\\') "
+        "ORDER BY name ASC"
     )
     try:
         rows = database.fetch_all(query, (like, like, like, like))
@@ -69,7 +70,7 @@ def get_active_students(search: str = ""):
 
 def add_student(data: dict) -> int:
     """Validate and insert a new student. Returns new student id."""
-    code = (data.get("student_code") or "").strip()
+    code = (data.get("student_code") or "").strip().upper()
     name = (data.get("name") or "").strip()
 
     result = validators.validate_student_form(code, name)
@@ -110,7 +111,7 @@ def update_student(student_id: int, data: dict) -> None:
     if student is None:
         raise ServiceError("Student not found.")
 
-    code = (data.get("student_code") or "").strip()
+    code = (data.get("student_code") or "").strip().upper()
     name = (data.get("name") or "").strip()
     result = validators.validate_student_form(code, name)
     if not result:
@@ -190,7 +191,7 @@ def get_student_history(student_id: int):
     """Full issue/return history for one student, newest first."""
     query = (
         "SELECT bi.id AS issue_id, b.title AS book_title, bi.issue_date, "
-        "bi.due_date, bi.return_date, bi.status "
+        "bi.due_date, bi.return_date, bi.status, bi.remarks "
         "FROM book_issues bi JOIN books b ON bi.book_id = b.id "
         "WHERE bi.student_id = ? ORDER BY bi.issue_date DESC, bi.id DESC"
     )
@@ -204,52 +205,6 @@ def get_student_history(student_id: int):
 # ---------------------------------------------------------------------------
 # Duplicate-aware import (used by Excel import)
 # ---------------------------------------------------------------------------
-
-def import_student(data: dict) -> str:
-    """Import a single student from Excel (idempotent upsert).
-
-    Returns ``"imported"``, ``"updated"``, or ``"skipped"``.
-    Uses student_code as the unique key. Division is uppercased.
-    Does not overwrite status (keeps existing status).
-    """
-    code = (data.get("student_code") or "").strip()
-    name = (data.get("name") or "").strip()
-
-    result = validators.validate_student_form(code, name)
-    if not result:
-        raise ServiceError(result.message)
-
-    existing = _find_student_by_code(code)
-    division = (data.get("division") or "").strip().upper() or None
-
-    if existing:
-        existing_name = (existing.get("name") or "").strip()
-        existing_class = (existing.get("class_name") or "").strip() or None
-        existing_div = (existing.get("division") or "").strip().upper() or None
-        new_class = (data.get("class_name") or "").strip() or None
-
-        if (existing_name == name
-                and existing_class == new_class
-                and existing_div == division):
-            return "skipped"
-
-        now = utils.now_timestamp()
-        try:
-            database.execute(
-                "UPDATE students SET name=?, class_name=?, division=?, "
-                "updated_at=? WHERE id=?",
-                (name, new_class, division, now, existing["id"]),
-            )
-        except database.DatabaseError as exc:
-            raise ServiceError(_friendly_db_error(exc)) from exc
-
-        utils.log_activity("STUDENT_UPDATED",
-                           f"Student updated via import: {name} ({code})")
-        return "updated"
-
-    add_student(data)
-    return "imported"
-
 
 def import_students_batch(students: list[dict]) -> dict:
     """Import many students in a single transaction.
@@ -270,7 +225,7 @@ def import_students_batch(students: list[dict]) -> dict:
     try:
         for r in database.fetch_all("SELECT * FROM students"):
             d = dict(r)
-            existing[d["student_code"]] = d
+            existing[(d["student_code"] or "").strip().upper()] = d
     except database.DatabaseError as exc:
         raise ServiceError("Unable to load existing students.") from exc
 
@@ -279,7 +234,7 @@ def import_students_batch(students: list[dict]) -> dict:
     try:
         with database.transaction() as conn:
             for data in students:
-                code = (data.get("student_code") or "").strip()
+                code = (data.get("student_code") or "").strip().upper()
                 name = (data.get("name") or "").strip()
                 result = validators.validate_student_form(code, name)
                 if not result:
@@ -339,29 +294,19 @@ def import_students_batch(students: list[dict]) -> dict:
     }
 
 
-def _find_student_by_code(code: str) -> dict | None:
-    """Return a student dict by normalized student_code, or None."""
-    try:
-        row = database.fetch_one(
-            "SELECT * FROM students WHERE student_code = ?", (code.strip(),)
-        )
-    except database.DatabaseError as exc:
-        raise ServiceError("Unable to look up existing student.") from exc
-    return _upper_division(dict(row)) if row else None
-
-
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 def _code_exists(code: str, exclude_id: int = None) -> bool:
+    code = (code or "").strip().upper()
     if exclude_id:
         row = database.fetch_one(
-            "SELECT id FROM students WHERE student_code = ? AND id != ?",
+            "SELECT id FROM students WHERE UPPER(student_code) = ? AND id != ?",
             (code, exclude_id),
         )
     else:
         row = database.fetch_one(
-            "SELECT id FROM students WHERE student_code = ?", (code,)
+            "SELECT id FROM students WHERE UPPER(student_code) = ?", (code,)
         )
     return row is not None
 

@@ -34,6 +34,35 @@ class TestStudentService:
                 "name": "No Code",
             })
 
+    def test_add_student_uppercases_code(self, fresh_db):
+        sid = student_service.add_student({
+            "student_code": "  stu007  ", "name": "Lower",
+        })
+        assert student_service.get_student(sid)["student_code"] == "STU007"
+
+    def test_add_duplicate_code_is_case_insensitive(self, fresh_db):
+        student_service.add_student({"student_code": "STU001", "name": "First"})
+        with pytest.raises(ServiceError, match="already exists"):
+            student_service.add_student({"student_code": "stu001", "name": "Second"})
+
+    def test_update_duplicate_code_is_case_insensitive(self, fresh_db):
+        student_service.add_student({"student_code": "S1", "name": "First"})
+        s2_id = student_service.add_student({"student_code": "S2", "name": "Second"})
+        with pytest.raises(ServiceError, match="already exists"):
+            student_service.update_student(s2_id, {
+                "student_code": "s1", "name": "Second",
+            })
+
+    def test_import_matches_existing_code_case_insensitively(self, fresh_db):
+        student_service.add_student({"student_code": "STU001", "name": "Alice"})
+        result = student_service.import_students_batch([{
+            "student_code": "stu001", "name": "Alice",
+            "class_name": "", "division": "",
+        }])
+        assert result["skipped"] == 1
+        assert result["imported"] == 0
+        assert len(student_service.get_students()) == 1
+
     def test_search_by_name(self, fresh_db):
         student_service.add_student({"student_code": "S1", "name": "Alpha"})
         student_service.add_student({"student_code": "S2", "name": "Beta"})

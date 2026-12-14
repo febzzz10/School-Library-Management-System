@@ -1,9 +1,10 @@
 """Books Management page: list, search, filter, add/edit, delete, Excel."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -11,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -19,9 +19,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import utils
+from app import config
 from services import ServiceError, book_service, excel_service
 from ui import theme
+from ui.workers import run_worker
 
 
 class BookFormDialog(QDialog):
@@ -53,6 +54,13 @@ class BookFormDialog(QDialog):
         self.category_input.setPlaceholderText("Enter book category")
         self.total_input = QSpinBox()
         self.total_input.setRange(0, 1000000)
+        self.price_input = QDoubleSpinBox()
+        self.price_input.setRange(0.0, 999999.99)
+        self.price_input.setDecimals(2)
+        self.price_input.setPrefix("₹ ")
+        self.price_input.setValue(0.0)
+        self.stock_no_input = QLineEdit()
+        self.stock_no_input.setPlaceholderText("Enter stock number")
         self.status_input = QComboBox()
         self.status_input.addItems(["ACTIVE", "INACTIVE"])
 
@@ -60,6 +68,8 @@ class BookFormDialog(QDialog):
         form.addRow("Author", self.author_input)
         form.addRow("Category", self.category_input)
         form.addRow(self._req("Total Quantity"), self.total_input)
+        form.addRow("Price", self.price_input)
+        form.addRow("Stock no", self.stock_no_input)
         form.addRow("Status", self.status_input)
         layout.addLayout(form)
 
@@ -92,6 +102,8 @@ class BookFormDialog(QDialog):
         self.author_input.setText(book.get("author") or "")
         self.category_input.setText(book.get("category") or "")
         self.total_input.setValue(int(book.get("total_quantity") or 0))
+        self.price_input.setValue(float(book.get("price") or 0.0))
+        self.stock_no_input.setText(book.get("stock_no") or "")
         self.status_input.setCurrentText(book.get("status") or "ACTIVE")
         issued = book_service.get_issued_count(book["id"])
         if issued:
@@ -106,6 +118,8 @@ class BookFormDialog(QDialog):
             "author": self.author_input.text(),
             "category": self.category_input.text(),
             "total_quantity": self.total_input.value(),
+            "price": self.price_input.value(),
+            "stock_no": self.stock_no_input.text(),
             "status": self.status_input.currentText(),
         }
         try:
@@ -122,7 +136,7 @@ class BooksPage(QWidget):
     """Books Management screen."""
 
     COLUMNS = ["ID", "Title", "Author", "Category",
-               "Total", "Available", "Availability", "Status", "Actions"]
+               "Total", "Available", "Stock no", "Price", "Actions"]
 
     def __init__(self, main_window):
         super().__init__()
@@ -137,7 +151,7 @@ class BooksPage(QWidget):
 
         title = QLabel("Books Management")
         title.setObjectName("pageTitle")
-        subtitle = QLabel("Manage all library books, quantities, and availability.")
+        subtitle = QLabel("Manage all library books, quantities, and stock.")
         subtitle.setObjectName("pageSubtitle")
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -162,12 +176,16 @@ class BooksPage(QWidget):
         self.search_input.setPlaceholderText(
             "Search by title, author, or category"
         )
-        self.search_input.textChanged.connect(self.refresh)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search_input.textChanged.connect(lambda _: self._search_timer.start())
         self.status_filter = QComboBox()
         self.status_filter.addItems(["All Status", "Active", "Inactive"])
         self.status_filter.currentIndexChanged.connect(self.refresh)
         self.avail_filter = QComboBox()
-        self.avail_filter.addItems(["All", "Available", "Issued", "Low Stock"])
+        self.avail_filter.addItems(["All", "In Stock", "Issued"])
         self.avail_filter.currentIndexChanged.connect(self.refresh)
         filters.addWidget(self.search_input, 3)
         filters.addWidget(self.status_filter, 1)
@@ -196,20 +214,28 @@ class BooksPage(QWidget):
         status_map = {"Active": "ACTIVE", "Inactive": "INACTIVE"}
         status = status_map.get(self.status_filter.currentText())
         avail_text = self.avail_filter.currentText()
-        availability = {"Available": "available", "Issued": "issued"}.get(avail_text)
-        low_stock = avail_text == "Low Stock"
+        availability = {"In Stock": "available", "Issued": "issued"}.get(avail_text)
 
         books = book_service.get_books(
             search=self.search_input.text(),
             status=status,
             availability=availability,
-            low_stock_only=low_stock,
         )
-        self._populate(books)
-        self.status_label.setText(
-            "No books found. Click \"Add Book\" to add your first library book."
-            if not books else f"{len(books)} book(s) shown."
-        )
+        # shortcut: tables cap at MAX_TABLE_ROWS to stay responsive, replace
+        # with a model/view if browsing all rows at once is needed.
+        shown = books[:config.MAX_TABLE_ROWS]
+        self._populate(shown)
+        if not books:
+            self.status_label.setText(
+                "No books found. Click \"Add Book\" to add your first library book."
+            )
+        elif len(shown) < len(books):
+            self.status_label.setText(
+                f"Showing first {len(shown)} of {len(books)} book(s). "
+                "Refine your search."
+            )
+        else:
+            self.status_label.setText(f"{len(books)} book(s) shown.")
 
     def _populate(self, books):
         self.table.setUpdatesEnabled(False)
@@ -227,19 +253,21 @@ class BooksPage(QWidget):
             self.table.setItem(
                 r, 5, self._centered_item(str(book.get("available_quantity", 0)))
             )
-            self.table.setCellWidget(
-                r, 6, theme.badge_in_cell(book_service.availability_label(book))
+            self.table.setItem(
+                r, 6, self._centered_item(book.get("stock_no") or "")
             )
-            self.table.setCellWidget(r, 7, theme.badge_in_cell(book.get("status", "")))
+            self.table.setItem(
+                r, 7, self._centered_item(f"₹{float(book.get('price', 0)):.2f}")
+            )
             self.table.setCellWidget(r, 8, self._actions_cell(book))
         self.table.setSortingEnabled(True)
         self.table.setUpdatesEnabled(True)
-        self.table.resizeColumnsToContents()
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, min_w in ((6, 180), (7, 140), (8, 200)):
-            if h.sectionSize(col) < min_w:
-                h.resizeSection(col, min_w)
+        for col, width in ((0, 60), (2, 160), (3, 140), (4, 80),
+                           (5, 100), (6, 120), (7, 110), (8, 200)):
+            h.setSectionResizeMode(col, QHeaderView.Fixed)
+            self.table.setColumnWidth(col, width)
 
     @staticmethod
     def _centered_item(text: str) -> QTableWidgetItem:
@@ -317,11 +345,16 @@ class BooksPage(QWidget):
     def _export_excel(self):
         try:
             books = book_service.get_books(search=self.search_input.text())
-            path = excel_service.export_books(books)
-            theme.show_success(
-                self, f"Report exported successfully.\nFile saved at:\n{path}"
-            )
         except ServiceError as exc:
             theme.show_error(self, str(exc))
-        except Exception:
-            theme.show_error(self, "Unable to export the file. Please try again.")
+            return
+
+        def on_ok(path):
+            theme.show_success(
+                self, f"Books exported successfully.\nFile saved at:\n{path}"
+            )
+
+        def on_err(msg):
+            theme.show_error(self, msg)
+
+        run_worker(self, excel_service.export_books, on_ok, on_err, books)

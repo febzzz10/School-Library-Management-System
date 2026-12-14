@@ -2,7 +2,7 @@
 
 import logging
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QTimer, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDateEdit,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import utils
+from app import config, utils
 from services import ServiceError, issue_service
 from ui import theme
 
@@ -53,7 +53,11 @@ class ReturnBookPage(QWidget):
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search by Student ID, Student Name, or Book Title")
-        self.search_input.textChanged.connect(self.refresh)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(250)
+        self._search_timer.timeout.connect(self.refresh)
+        self.search_input.textChanged.connect(lambda _: self._search_timer.start())
         layout.addWidget(self.search_input)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
@@ -170,9 +174,11 @@ class ReturnBookPage(QWidget):
         except ServiceError:
             logger.exception("Failed to load pending returns")
             return
-        self._rows = rows
+        # shortcut: tables cap at MAX_TABLE_ROWS to stay responsive, replace
+        # with a model/view if browsing all rows at once is needed.
+        self._rows = rows[:config.MAX_TABLE_ROWS]
         self.table.setRowCount(0)
-        for rec in rows:
+        for rec in self._rows:
             r = self.table.rowCount()
             self.table.insertRow(r)
             self.table.setRowHeight(r, 64)
@@ -200,10 +206,17 @@ class ReturnBookPage(QWidget):
                     if cell:
                         cell.setBackground(QColor("#FEF2F2"))
         self._fix_column_widths()
-        self.status_label.setText(
-            "No pending returns. All issued books are returned."
-            if not rows else f"{len(rows)} pending return(s)."
-        )
+        if not rows:
+            self.status_label.setText(
+                "No pending returns. All issued books are returned."
+            )
+        elif len(self._rows) < len(rows):
+            self.status_label.setText(
+                f"Showing first {len(self._rows)} of {len(rows)} pending "
+                "return(s). Refine your search."
+            )
+        else:
+            self.status_label.setText(f"{len(rows)} pending return(s).")
 
     def _fix_column_widths(self):
         h = self.table.horizontalHeader()
@@ -228,15 +241,13 @@ class ReturnBookPage(QWidget):
         btn = theme.make_button("Return", "primary")
         btn.setMinimumHeight(38)
         btn.setMinimumWidth(100)
-        btn.clicked.connect(lambda _=False, r=rec: self._select_and_return(r))
+        btn.clicked.connect(lambda _=False, r=rec: self._return_record(r))
         row.addWidget(btn)
         return container
 
-    def _select_and_return(self, rec):
-        for r in range(self.table.rowCount()):
-            if self.table.item(r, 0) and self.table.item(r, 0).text() == str(rec.get("issue_id")):
-                self.table.selectRow(r)
-                break
+    def _return_record(self, rec):
+        self.selected_issue = rec
+        self._return()
 
     def _on_selected(self):
         row = self.table.currentRow()

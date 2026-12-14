@@ -9,19 +9,6 @@ from app import database, utils, validators
 from services import ServiceError
 
 
-def has_active_issue(student_id: int, book_id: int) -> bool:
-    """True if this student already holds this specific book (unreturned)."""
-    try:
-        row = database.fetch_one(
-            "SELECT id FROM book_issues WHERE student_id = ? AND book_id = ? "
-            "AND status = 'ISSUED'",
-            (student_id, book_id),
-        )
-    except database.DatabaseError:
-        raise ServiceError("Could not check existing issues.")
-    return row is not None
-
-
 def issue_book(student_id: int, book_id: int, issue_date: str,
                due_date: str = None, remarks: str = "") -> int:
     """Issue a book to a student atomically. Returns the new issue id.
@@ -149,7 +136,7 @@ def return_book(issue_id: int, return_date: str, remarks: str = None) -> None:
 
 def get_pending_returns(search: str = ""):
     """All ISSUED records with student/book details and overdue days."""
-    like = f"%{search.strip()}%" if search else "%"
+    like = utils.like_pattern(search) if search else "%"
     query = (
         "SELECT bi.id AS issue_id, s.id AS student_id, s.student_code, "
         "s.name AS student_name, b.id AS book_id, b.title AS book_title, "
@@ -158,17 +145,19 @@ def get_pending_returns(search: str = ""):
         "JOIN books b ON bi.book_id = b.id "
         "JOIN students s ON bi.student_id = s.id "
         "WHERE bi.status = 'ISSUED' AND "
-        "(s.student_code LIKE ? OR s.name LIKE ? OR b.title LIKE ?) "
+        "(s.student_code LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' "
+        "OR b.title LIKE ? ESCAPE '\\') "
         "ORDER BY bi.due_date IS NULL, bi.due_date ASC"
     )
     try:
         rows = database.fetch_all(query, (like, like, like))
     except database.DatabaseError:
         raise ServiceError("Could not load pending returns.")
+    today = utils.today_str()
     result = []
     for row in rows:
         item = dict(row)
-        item["overdue_days"] = utils.overdue_days(item.get("due_date"))
+        item["overdue_days"] = utils.overdue_days(item.get("due_date"), today)
         result.append(item)
     return result
 
@@ -178,24 +167,30 @@ def get_overdue_books(search: str = ""):
 
     If ``search`` is provided, filters by student code, name, or book title.
     """
-    like = f"%{search.strip()}%" if search else "%"
+    like = utils.like_pattern(search) if search else "%"
+    today = utils.today_str()
     query = (
         "SELECT bi.id AS issue_id, s.student_code, s.name AS student_name, "
-        "b.title AS book_title, bi.issue_date, bi.due_date, "
-        "CAST(julianday('now') - julianday(bi.due_date) AS INTEGER) AS overdue_days "
+        "b.title AS book_title, bi.issue_date, bi.due_date "
         "FROM book_issues bi "
         "JOIN books b ON bi.book_id = b.id "
         "JOIN students s ON bi.student_id = s.id "
         "WHERE bi.status = 'ISSUED' AND bi.due_date IS NOT NULL "
-        "AND date(bi.due_date) < date('now') "
-        "AND (s.student_code LIKE ? OR s.name LIKE ? OR b.title LIKE ?) "
+        "AND date(bi.due_date) < date(?) "
+        "AND (s.student_code LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' "
+        "OR b.title LIKE ? ESCAPE '\\') "
         "ORDER BY bi.due_date ASC"
     )
     try:
-        rows = database.fetch_all(query, (like, like, like))
+        rows = database.fetch_all(query, (today, like, like, like))
     except database.DatabaseError:
         raise ServiceError("Could not load overdue books.")
-    return [dict(r) for r in rows]
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["overdue_days"] = utils.overdue_days(item.get("due_date"), today)
+        result.append(item)
+    return result
 
 
 def get_issue(issue_id: int):

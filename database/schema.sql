@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS books (
     book_key TEXT,
     total_quantity INTEGER NOT NULL CHECK (total_quantity >= 0),
     available_quantity INTEGER NOT NULL CHECK (available_quantity >= 0),
+    price REAL NOT NULL DEFAULT 0.0,
+    stock_no TEXT,
     status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -135,6 +137,5 @@ VALUES
 ('school_name', 'ABC Public School'),
 ('library_name', 'School Library'),
 ('default_due_days', '7'),
-('low_stock_limit', '2'),
 ('backup_path', 'backups'),
 ('export_path', 'exports');

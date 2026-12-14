@@ -121,17 +121,6 @@ class TestIssueService:
         overdue = issue_service.get_overdue_books()
         assert len(overdue) >= 1
 
-    def test_has_active_issue_true(self, fresh_db, sample_issue):
-        assert issue_service.has_active_issue(
-            sample_issue["student_id"], sample_issue["book_id"]
-        )
-
-    def test_has_active_issue_false_after_return(self, fresh_db, sample_issue):
-        issue_service.return_book(sample_issue["id"], return_date="2026-07-05")
-        assert not issue_service.has_active_issue(
-            sample_issue["student_id"], sample_issue["book_id"]
-        )
-
     def test_issue_without_student_raises(self, fresh_db, sample_book):
         with pytest.raises(ServiceError, match="select a student"):
             issue_service.issue_book(

@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import utils
+from app import config, utils
 from services import ServiceError, excel_service, report_service, student_service
 from ui import theme
 from ui.workers import run_worker
@@ -31,11 +31,12 @@ REPORT_TYPES = [
     "Returned Books",
     "Pending Returns",
     "Overdue Books",
-    "Low Stock Books",
+
     "Students",
     "Student-wise Issue History",
     "Date-wise Issue Report",
     "Date-wise Return Report",
+    "Most Issued Books",
 ]
 
 REPORT_MAP = {
@@ -45,11 +46,12 @@ REPORT_MAP = {
     "Returned Books": report_service.report_returned_books,
     "Pending Returns": report_service.report_pending_returns,
     "Overdue Books": report_service.report_overdue,
-    "Low Stock Books": report_service.report_low_stock,
+
     "Students": report_service.report_students,
     "Student-wise Issue History": None,
     "Date-wise Issue Report": report_service.report_date_wise_issue,
     "Date-wise Return Report": report_service.report_date_wise_return,
+    "Most Issued Books": report_service.report_most_issued_books,
 }
 
 NEEDS_DATE_FILTER = {
@@ -101,7 +103,7 @@ class ReportsPage(QWidget):
         self.date_from_label = QLabel("From:")
         self.date_from = QDateEdit()
         self.date_from.setCalendarPopup(True)
-        self.date_from.setDate(QDate.currentDate())
+        self.date_from.setDate(QDate(2000, 1, 1))
         self.date_to_label = QLabel("To:")
         self.date_to = QDateEdit()
         self.date_to.setCalendarPopup(True)
@@ -181,6 +183,13 @@ class ReportsPage(QWidget):
             self._clear_main_table()
             self._search_students()
 
+    def refresh(self):
+        """Keep a visible report in sync after data changes."""
+        if self._current_type() == STUDENT_HISTORY_TYPE:
+            self._search_students()
+        elif self._columns:
+            self._generate()
+
     def _generate(self):
         report_type = self._current_type()
         if report_type == STUDENT_HISTORY_TYPE:
@@ -210,11 +219,16 @@ class ReportsPage(QWidget):
             return
 
         self._columns, self._rows = columns, rows
-        self._render(columns, rows)
+        shown, total = self._render(columns, rows)
         self.export_btn.setEnabled(bool(rows))
-        self.status_label.setText(
-            "No records found." if not rows else f"{len(rows)} record(s) found."
-        )
+        if not total:
+            self.status_label.setText("No records found.")
+        elif shown < total:
+            self.status_label.setText(
+                f"Showing first {shown} of {total} record(s). Refine your search."
+            )
+        else:
+            self.status_label.setText(f"{total} record(s) found.")
 
     def _search_students(self):
         text = self.student_search_input.text()
@@ -247,13 +261,18 @@ class ReportsPage(QWidget):
             theme.show_error(self, str(exc))
             return
         self._columns, self._rows = columns, rows
-        self._render(columns, rows)
+        shown, total = self._render(columns, rows)
         self.export_btn.setEnabled(bool(rows))
         name = student.get("name", "")
-        self.status_label.setText(
-            "No issue history for this student." if not rows
-            else f"{len(rows)} record(s) for {name}."
-        )
+        if not total:
+            self.status_label.setText("No issue history for this student.")
+        elif shown < total:
+            self.status_label.setText(
+                f"Showing first {shown} of {total} record(s) for {name}. "
+                "Narrow the report to see the rest."
+            )
+        else:
+            self.status_label.setText(f"{total} record(s) for {name}.")
 
     def _clear_student_table(self):
         self.student_table.setRowCount(0)
@@ -270,7 +289,10 @@ class ReportsPage(QWidget):
         self.table.setColumnCount(len(columns))
         self.table.setHorizontalHeaderLabels(columns)
         self.table.setRowCount(0)
-        for row in rows:
+        # shortcut: cap rendered rows at MAX_TABLE_ROWS to stay responsive;
+        # export still uses the full self._rows list.
+        shown = rows[:config.MAX_TABLE_ROWS]
+        for row in shown:
             values = list(row.values())
             r = self.table.rowCount()
             self.table.insertRow(r)
@@ -285,6 +307,7 @@ class ReportsPage(QWidget):
             self.table.horizontalHeader().setSectionResizeMode(
                 len(columns) - 1, QHeaderView.Stretch
             )
+        return len(shown), len(rows)
 
     def _export(self):
         if not self._columns or not self._rows:

@@ -12,8 +12,6 @@ class TestReportService:
         assert summary["total_students"] == 0
         assert summary["pending_returns"] == 0
         assert summary["overdue_books"] == 0
-        assert summary["low_stock_books"] == 0
-
     def test_dashboard_summary_with_data(self, fresh_db, sample_issue):
         summary = report_service.dashboard_summary()
         assert summary["total_books"] > 0
@@ -30,6 +28,21 @@ class TestReportService:
         return_book(sample_issue["id"], return_date="2026-07-05")
         returns = report_service.recent_returns()
         assert len(returns) >= 1
+
+    def test_overdue_uses_local_today(
+        self, fresh_db, sample_book, sample_student, monkeypatch
+    ):
+        from app import utils
+        from services.issue_service import get_overdue_books, issue_book
+        monkeypatch.setattr(utils, "today_str", lambda: "2099-01-02")
+        issue_book(
+            sample_student["id"], sample_book["id"],
+            issue_date="2099-01-01", due_date="2099-01-01",
+        )
+        assert report_service.dashboard_summary()["overdue_books"] == 1
+        overdue = get_overdue_books()
+        assert len(overdue) == 1
+        assert overdue[0]["overdue_days"] == 1
 
     def test_report_all_books(self, fresh_db, sample_book):
         columns, rows = report_service.report_all_books()
@@ -73,10 +86,20 @@ class TestReportService:
         assert len(rows) >= 1
         assert rows[0]["book_title"] == sample_issue["book_title"]
 
-    def test_report_low_stock(self, fresh_db):
-        columns, rows = report_service.report_low_stock()
-        # No low stock books by default.
-        assert isinstance(rows, list)
+    def test_report_student_history_remarks_not_status(
+        self, fresh_db, sample_book, sample_student
+    ):
+        from services.issue_service import issue_book
+        issue_book(
+            sample_student["id"], sample_book["id"],
+            issue_date="2026-07-01", due_date="2026-07-08", remarks="MY NOTE",
+        )
+        columns, rows = report_service.report_student_history(
+            sample_student["id"]
+        )
+        assert columns[-1] == "Remarks"
+        assert "status" not in rows[0]
+        assert list(rows[0].values())[len(columns) - 1] == "MY NOTE"
 
     def test_date_wise_issue(self, fresh_db, sample_issue):
         columns, rows = report_service.report_date_wise_issue(

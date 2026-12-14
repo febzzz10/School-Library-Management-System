@@ -92,6 +92,14 @@ class TestExport:
         assert re.search(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", path), \
             "Filename should contain a timestamp"
 
+    def test_relative_export_folder_resolves_under_data_dir(self, fresh_db):
+        excel_service.set_export_folder("myexports")
+        try:
+            path = excel_service.export_books()
+        finally:
+            excel_service.set_export_folder(None)
+        assert path.startswith(os.path.join(config.DATA_DIR, "myexports"))
+
 
 # ---------------------------------------------------------------------------
 # Book import tests
@@ -160,6 +168,79 @@ class TestImportBooks:
 # ---------------------------------------------------------------------------
 # Student import tests
 # ---------------------------------------------------------------------------
+
+class TestImportBookExtraFields:
+    def test_price_and_stock_no_imported(self, fresh_db):
+        wb = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Price", "Stock no"],
+            ["Book A", "Author A", "Fiction", "5", "99.5", "S-1"],
+        ])
+        summary = excel_service.import_books(_save_temp(wb))
+        assert summary.imported == 1
+        with database.get_connection() as conn:
+            row = conn.execute("SELECT price, stock_no FROM books").fetchone()
+        assert row["price"] == 99.5
+        assert row["stock_no"] == "S-1"
+
+    def test_price_and_stock_no_updated(self, fresh_db):
+        first = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Price", "Stock no"],
+            ["Book A", "Author A", "Fiction", "5", "10", "S1"],
+        ])
+        excel_service.import_books(_save_temp(first))
+        second = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Price", "Stock no"],
+            ["Book A", "Author A", "Fiction", "7", "12.5", "S2"],
+        ])
+        summary = excel_service.import_books(_save_temp(second))
+        assert summary.updated == 1
+        with database.get_connection() as conn:
+            row = conn.execute("SELECT price, stock_no FROM books").fetchone()
+        assert row["price"] == 12.5
+        assert row["stock_no"] == "S2"
+
+    def test_absent_price_column_keeps_existing_values(self, fresh_db):
+        first = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Price", "Stock no"],
+            ["Book A", "Author A", "Fiction", "5", "10", "S1"],
+        ])
+        excel_service.import_books(_save_temp(first))
+        second = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity"],
+            ["Book A", "Author A", "Fiction", "7"],
+        ])
+        summary = excel_service.import_books(_save_temp(second))
+        assert summary.updated == 1
+        with database.get_connection() as conn:
+            row = conn.execute("SELECT price, stock_no FROM books").fetchone()
+        assert row["price"] == 10
+        assert row["stock_no"] == "S1"
+
+    def test_invalid_price_is_error(self, fresh_db):
+        wb = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Price"],
+            ["Book A", "Author A", "Fiction", "5", "not-a-number"],
+        ])
+        summary = excel_service.import_books(_save_temp(wb))
+        assert summary.imported == 0
+        assert summary.errors == 1
+
+    def test_blank_stock_no_clears_existing(self, fresh_db):
+        first = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Stock no"],
+            ["Book A", "Author A", "Fiction", "5", "S1"],
+        ])
+        excel_service.import_books(_save_temp(first))
+        second = _make_workbook([
+            ["Title", "Author", "Category", "Total Quantity", "Stock no"],
+            ["Book A", "Author A", "Fiction", "5", ""],
+        ])
+        summary = excel_service.import_books(_save_temp(second))
+        assert summary.updated == 1
+        with database.get_connection() as conn:
+            row = conn.execute("SELECT stock_no FROM books").fetchone()
+        assert row["stock_no"] is None
+
 
 class TestImportStudents:
     def test_valid_students(self, fresh_db):
@@ -470,40 +551,43 @@ class TestDuplicateBookService:
             add_book({"title": "  book a  ", "author": "  author a  ",
                        "category": "  fiction  ", "total_quantity": 5})
 
-    def test_import_book_returns_skipped_for_unchanged(self, fresh_db):
-        from services.book_service import import_book
-        import_book({"title": "Book A", "author": "Author A",
-                      "category": "Fiction", "total_quantity": 5})
-        result = import_book({"title": "Book A", "author": "Author A",
-                               "category": "Fiction", "total_quantity": 5})
-        assert result == "skipped"
+    def test_batch_import_skips_unchanged(self, fresh_db):
+        row = {"row": 2, "title": "Book A", "author": "Author A",
+               "category": "Fiction", "total_quantity": 5}
+        book_service.import_books_batch([row])
+        result = book_service.import_books_batch([row])
+        assert result["skipped"] == 1
 
-    def test_import_book_returns_updated_for_quantity_change(self, fresh_db):
-        from services.book_service import import_book, get_book
+    def test_batch_import_updates_quantity_change(self, fresh_db):
         bid = book_service.add_book({
             "title": "Book A", "author": "Author A",
             "category": "Fiction", "total_quantity": 5,
         })
-        result = import_book({"title": "Book A", "author": "Author A",
-                               "category": "Fiction", "total_quantity": 10})
-        assert result == "updated"
-        book = get_book(bid)
-        assert book["total_quantity"] == 10
+        result = book_service.import_books_batch([{
+            "row": 2, "title": "Book A", "author": "Author A",
+            "category": "Fiction", "total_quantity": 10,
+        }])
+        assert result["updated"] == 1
+        assert book_service.get_book(bid)["total_quantity"] == 10
 
-    def test_import_book_rejects_quantity_below_issued(self, fresh_db):
-        from services.book_service import import_book, add_book
+    def test_batch_import_rejects_quantity_below_issued(self, fresh_db):
         from services.issue_service import issue_book
 
-        bid = add_book({"title": "Book A", "author": "Author A",
-                         "category": "Fiction", "total_quantity": 5})
+        bid = book_service.add_book({
+            "title": "Book A", "author": "Author A",
+            "category": "Fiction", "total_quantity": 5,
+        })
         sid = student_service.add_student({
             "student_code": "STU001", "name": "Alice", "class_name": "10",
         })
         issue_book(sid, bid, issue_date="2026-07-01", due_date="2026-07-08")
 
-        with pytest.raises(ServiceError, match="currently issued"):
-            import_book({"title": "Book A", "author": "Author A",
-                          "category": "Fiction", "total_quantity": 0})
+        result = book_service.import_books_batch([{
+            "row": 2, "title": "Book A", "author": "Author A",
+            "category": "Fiction", "total_quantity": 0,
+        }])
+        assert result["errors"] == 1
+        assert book_service.get_book(bid)["total_quantity"] == 5
 
 
 # ---------------------------------------------------------------------------
@@ -522,6 +606,19 @@ class TestStudentImportPerformance:
         import time
         start = time.perf_counter()
         summary = excel_service.import_students(_save_temp(wb))
+        elapsed = time.perf_counter() - start
+        assert summary.imported == 1000
+        assert elapsed < 5.0, f"Import took {elapsed:.2f}s, expected <5s"
+
+    def test_import_1000_books_under_5s(self, fresh_db):
+        """Batch book import completes quickly for a 1000-row sheet."""
+        rows = [["Title", "Author", "Category", "Total Quantity"]]
+        for i in range(1000):
+            rows.append([f"Book_{i}", "Author", "Cat", "5"])
+        wb = _make_workbook(rows)
+        import time
+        start = time.perf_counter()
+        summary = excel_service.import_books(_save_temp(wb))
         elapsed = time.perf_counter() - start
         assert summary.imported == 1000
         assert elapsed < 5.0, f"Import took {elapsed:.2f}s, expected <5s"

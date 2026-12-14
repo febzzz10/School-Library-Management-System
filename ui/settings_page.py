@@ -2,7 +2,7 @@
 
 import logging
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -72,8 +72,6 @@ class SettingsPage(QWidget):
         self.library_input = QLineEdit()
         self.due_input = QSpinBox()
         self.due_input.setRange(1, 365)
-        self.low_stock_input = QSpinBox()
-        self.low_stock_input.setRange(0, 100)
         self.backup_path_input = QLineEdit()
         self.backup_path_input.setReadOnly(True)
         self.backup_browse = QPushButton("Browse")
@@ -88,8 +86,6 @@ class SettingsPage(QWidget):
         form.addRow("School Name", self.school_input)
         form.addRow("Library Name", self.library_input)
         form.addRow("Default Due Days", self.due_input)
-        form.addRow("Low Stock Limit", self.low_stock_input)
-
         backup_row = QHBoxLayout()
         backup_row.addWidget(self.backup_path_input, 1)
         backup_row.addWidget(self.backup_browse)
@@ -154,7 +150,6 @@ class SettingsPage(QWidget):
         self.school_input.setText(settings.get("school_name", ""))
         self.library_input.setText(settings.get("library_name", ""))
         self.due_input.setValue(int(settings.get("default_due_days", 7)))
-        self.low_stock_input.setValue(int(settings.get("low_stock_limit", 2)))
         self.backup_path_input.setText(settings.get("backup_path", ""))
         self.export_path_input.setText(settings.get("export_path", ""))
         self.backup_info.setText(backup_service.last_backup_display())
@@ -163,14 +158,12 @@ class SettingsPage(QWidget):
         utils.set_setting("school_name", self.school_input.text().strip())
         utils.set_setting("library_name", self.library_input.text().strip())
         utils.set_setting("default_due_days", self.due_input.value())
-        utils.set_setting("low_stock_limit", self.low_stock_input.value())
         utils.set_setting("backup_path", self.backup_path_input.text().strip())
         utils.set_setting("export_path", self.export_path_input.text().strip())
         updated = {
             "school_name": self.school_input.text().strip(),
             "library_name": self.library_input.text().strip(),
             "default_due_days": str(self.due_input.value()),
-            "low_stock_limit": str(self.low_stock_input.value()),
             "backup_path": self.backup_path_input.text().strip(),
             "export_path": self.export_path_input.text().strip(),
         }

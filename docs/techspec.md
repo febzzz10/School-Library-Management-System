@@ -129,7 +129,6 @@ It is intended for developers, maintainers, and technical reviewers.
 | `school_name` | ABC Public School |
 | `library_name` | School Library |
 | `default_due_days` | 7 |
-| `low_stock_limit` | 2 |
 | `backup_path` | backups |
 | `export_path` | exports |
 

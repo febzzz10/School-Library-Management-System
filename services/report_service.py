@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 def dashboard_summary() -> dict:
     """Return all headline numbers for the dashboard cards."""
     try:
-        low_limit = utils.get_setting_int("low_stock_limit", 2)
         return {
             "total_books": int(database.fetch_value(
                 "SELECT COALESCE(SUM(total_quantity), 0) FROM books WHERE status = 'ACTIVE'",
@@ -35,10 +34,8 @@ def dashboard_summary() -> dict:
                 "SELECT COUNT(*) FROM book_issues WHERE status = 'ISSUED'", default=0)),
             "overdue_books": int(database.fetch_value(
                 "SELECT COUNT(*) FROM book_issues WHERE status = 'ISSUED' "
-                "AND due_date IS NOT NULL AND date(due_date) < date('now')", default=0)),
-            "low_stock_books": int(database.fetch_value(
-                "SELECT COUNT(*) FROM books WHERE status = 'ACTIVE' "
-                "AND available_quantity <= ?", (low_limit,), default=0)),
+                "AND due_date IS NOT NULL AND date(due_date) < date(?)",
+                (utils.today_str(),), default=0)),
         }
     except database.DatabaseError:
         logger.exception("dashboard_summary failed")
@@ -83,11 +80,12 @@ def recent_returns(limit: int = 8):
 # ---------------------------------------------------------------------------
 def report_all_books(search: str = ""):
     try:
-        like = f"%{search.strip()}%" if search else "%"
+        like = utils.like_pattern(search) if search else "%"
         rows = database.fetch_all(
             "SELECT id, title, author, category, "
             "total_quantity, available_quantity, status FROM books "
-            "WHERE (title LIKE ? OR author LIKE ? OR category LIKE ?) "
+            "WHERE (title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' "
+            "OR category LIKE ? ESCAPE '\\') "
             "ORDER BY title ASC",
             (like, like, like),
         )
@@ -101,11 +99,12 @@ def report_all_books(search: str = ""):
 
 def report_available_books(search: str = ""):
     try:
-        like = f"%{search.strip()}%" if search else "%"
+        like = utils.like_pattern(search) if search else "%"
         rows = database.fetch_all(
             "SELECT id, title, author, category, available_quantity "
             "FROM books WHERE status = 'ACTIVE' AND available_quantity > 0 "
-            "AND (title LIKE ? OR author LIKE ? OR category LIKE ?) ORDER BY title ASC",
+            "AND (title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' "
+            "OR category LIKE ? ESCAPE '\\') ORDER BY title ASC",
             (like, like, like),
         )
         columns = ["ID", "Title", "Author", "Category", "Available Qty"]
@@ -115,29 +114,13 @@ def report_available_books(search: str = ""):
         raise ServiceError("Unable to load available books report.")
 
 
-def report_low_stock(search: str = ""):
-    try:
-        limit = utils.get_setting_int("low_stock_limit", 2)
-        like = f"%{search.strip()}%" if search else "%"
-        rows = database.fetch_all(
-            "SELECT id, title, author, category, total_quantity, available_quantity "
-            "FROM books WHERE status = 'ACTIVE' AND available_quantity <= ? "
-            "AND (title LIKE ? OR author LIKE ?) ORDER BY available_quantity ASC",
-            (limit, like, like),
-        )
-        columns = ["ID", "Title", "Author", "Category", "Total Qty", "Available Qty"]
-        return columns, [dict(r) for r in rows]
-    except database.DatabaseError:
-        logger.exception("report_low_stock failed")
-        raise ServiceError("Unable to load low stock report.")
-
-
 def report_students(search: str = ""):
     try:
-        like = f"%{search.strip()}%" if search else "%"
+        like = utils.like_pattern(search) if search else "%"
         rows = database.fetch_all(
             "SELECT student_code, name, class_name, division, status "
-            "FROM students WHERE (student_code LIKE ? OR name LIKE ? OR class_name LIKE ?) "
+            "FROM students WHERE (student_code LIKE ? ESCAPE '\\' "
+            "OR name LIKE ? ESCAPE '\\' OR class_name LIKE ? ESCAPE '\\') "
             "ORDER BY name ASC",
             (like, like, like),
         )
@@ -189,9 +172,36 @@ def report_overdue(search: str = ""):
 
 def report_student_history(student_id: int):
     columns = ["Issue ID", "Book Title", "Issue Date", "Due Date",
-               "Return Date", "Status"]
-    rows = student_service.get_student_history(student_id)
+               "Return Date", "Remarks"]
+    history = student_service.get_student_history(student_id)
+    rows = [{
+        "issue_id": r.get("issue_id"),
+        "book_title": r.get("book_title"),
+        "issue_date": r.get("issue_date"),
+        "due_date": r.get("due_date"),
+        "return_date": r.get("return_date"),
+        "remarks": r.get("remarks"),
+    } for r in history]
     return columns, rows
+
+
+def report_most_issued_books(search: str = ""):
+    try:
+        like = utils.like_pattern(search) if search else "%"
+        rows = database.fetch_all(
+            "SELECT b.id, b.title, b.author, b.category, "
+            "COUNT(bi.id) AS issue_count "
+            "FROM books b LEFT JOIN book_issues bi ON bi.book_id = b.id "
+            "WHERE (b.title LIKE ? ESCAPE '\\' OR b.author LIKE ? ESCAPE '\\' "
+            "OR b.category LIKE ? ESCAPE '\\') "
+            "GROUP BY b.id ORDER BY issue_count DESC, b.title ASC",
+            (like, like, like),
+        )
+        columns = ["ID", "Title", "Author", "Category", "Times Issued"]
+        return columns, [dict(r) for r in rows]
+    except database.DatabaseError:
+        logger.exception("report_most_issued_books failed")
+        raise ServiceError("Unable to load most issued books report.")
 
 
 def report_date_wise_issue(date_from: str = None, date_to: str = None):
@@ -207,9 +217,12 @@ def report_date_wise_return(date_from: str = None, date_to: str = None):
 # ---------------------------------------------------------------------------
 def _issue_report(status, search="", date_from=None, date_to=None):
     try:
-        like = f"%{search.strip()}%" if search else "%"
-        clauses = ["bi.status = ?",
-                   "(s.student_code LIKE ? OR s.name LIKE ? OR b.title LIKE ?)"]
+        like = utils.like_pattern(search) if search else "%"
+        clauses = [
+            "bi.status = ?",
+            "(s.student_code LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' "
+            "OR b.title LIKE ? ESCAPE '\\')",
+        ]
         params = [status, like, like, like]
         if date_from:
             clauses.append("date(bi.issue_date) >= date(?)")

@@ -1,7 +1,7 @@
 ; Inno Setup script for School Library Management System
 ; Build: ISCC installer.iss
 #define MyAppName "School Library Management System"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "School Library"
 #define MyAppExeName "School Library Management System.exe"
 
@@ -23,7 +23,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=force
 
 ; The uninstaller removes only files it installed.
-; User data in %LOCALAPPDATA%\SchoolLibraryManagement is preserved.
+; User data in %LOCALAPPDATA%\School Library Management System is preserved.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

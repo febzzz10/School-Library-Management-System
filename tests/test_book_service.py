@@ -32,6 +32,27 @@ class TestBookService:
         with pytest.raises(ServiceError):
             book_service.add_book({"title": "Test", "total_quantity": -1})
 
+    def test_add_book_can_be_inactive(self, fresh_db):
+        bid = book_service.add_book({
+            "title": "Retired", "total_quantity": 1,
+            "status": config.STATUS_INACTIVE,
+        })
+        assert book_service.get_book(bid)["status"] == config.STATUS_INACTIVE
+
+    def test_add_book_ignores_invalid_status(self, fresh_db):
+        bid = book_service.add_book({
+            "title": "Weird", "total_quantity": 1, "status": "BOGUS",
+        })
+        assert book_service.get_book(bid)["status"] == config.STATUS_ACTIVE
+
+    def test_update_book_changes_status(self, fresh_db, sample_book):
+        book_service.update_book(sample_book["id"], {
+            "title": sample_book["title"],
+            "total_quantity": sample_book["total_quantity"],
+            "status": config.STATUS_INACTIVE,
+        })
+        assert book_service.get_book(sample_book["id"])["status"] == config.STATUS_INACTIVE
+
     def test_get_books_all(self, fresh_db):
         book_service.add_book({"title": "Alpha", "total_quantity": 1})
         book_service.add_book({"title": "Beta", "total_quantity": 1})
@@ -50,6 +71,18 @@ class TestBookService:
         books = book_service.get_books(search="Mat")
         assert len(books) == 1
 
+    def test_search_percent_is_literal(self, fresh_db):
+        book_service.add_book({"title": "100% Pure", "total_quantity": 1})
+        book_service.add_book({"title": "100 Pure", "total_quantity": 1})
+        books = book_service.get_books(search="100%")
+        assert [b["title"] for b in books] == ["100% Pure"]
+
+    def test_search_underscore_is_literal(self, fresh_db):
+        book_service.add_book({"title": "Book_A", "total_quantity": 1})
+        book_service.add_book({"title": "BookXA", "total_quantity": 1})
+        books = book_service.get_books(search="Book_A")
+        assert [b["title"] for b in books] == ["Book_A"]
+
     def test_update_book_quantity(self, fresh_db, sample_book):
         book_service.update_book(sample_book["id"], {
             "title": sample_book["title"],
@@ -67,6 +100,38 @@ class TestBookService:
                 "total_quantity": 0,
             })
 
+    def test_update_book_refreshes_book_key(self, fresh_db, sample_book):
+        book_service.update_book(sample_book["id"], {
+            "title": "Renamed Book",
+            "author": "R.D. Sharma",
+            "category": "Academic",
+            "total_quantity": 5,
+        })
+        updated = book_service.get_book(sample_book["id"])
+        assert updated["book_key"] == "renamed book|r.d. sharma|academic"
+
+    def test_cannot_add_duplicate_after_rename(self, fresh_db, sample_book):
+        book_service.update_book(sample_book["id"], {
+            "title": "Renamed Book",
+            "author": "R.D. Sharma",
+            "category": "Academic",
+            "total_quantity": 5,
+        })
+        with pytest.raises(ServiceError, match="already exists"):
+            book_service.add_book({
+                "title": "Renamed Book", "author": "R.D. Sharma",
+                "category": "Academic", "total_quantity": 2,
+            })
+
+    def test_update_book_clears_stock_no(self, fresh_db):
+        bid = book_service.add_book({
+            "title": "Stocked", "total_quantity": 5, "stock_no": "S1",
+        })
+        book_service.update_book(bid, {
+            "title": "Stocked", "total_quantity": 5, "stock_no": "",
+        })
+        assert book_service.get_book(bid)["stock_no"] is None
+
     def test_delete_book(self, fresh_db, sample_book):
         book_service.delete_book(sample_book["id"])
         assert book_service.get_book(sample_book["id"]) is None
@@ -79,20 +144,36 @@ class TestBookService:
         count = book_service.get_issued_count(sample_issue["book_id"])
         assert count == 1
 
-    def test_availability_label(self, fresh_db, sample_book):
-        label = book_service.availability_label(sample_book)
-        assert label == "Available"
-
     def test_get_active_available_books(self, fresh_db, sample_book):
         books = book_service.get_active_available_books()
         assert len(books) >= 1
 
-    @pytest.mark.parametrize("qty,expected", [
-        (5, "Available"),
-        (0, "Not Available"),
-    ])
-    def test_availability_label_parametrized(self, fresh_db, qty, expected):
-        bid = book_service.add_book({"title": "Test", "total_quantity": qty,
-                                      "available_quantity": qty})
-        book = book_service.get_book(bid)
-        assert book_service.availability_label(book) == expected
+
+class TestBookImportBatch:
+    def test_batch_import_counts(self, fresh_db):
+        result = book_service.import_books_batch([
+            {"row": 2, "title": "Book A", "author": "X",
+             "category": "C", "total_quantity": 5},
+            {"row": 3, "title": "Book B", "author": "Y",
+             "category": "C", "total_quantity": 3},
+        ])
+        assert result["imported"] == 2
+        assert len(book_service.get_books()) == 2
+
+    def test_batch_import_is_idempotent(self, fresh_db):
+        rows = [
+            {"row": 2, "title": "Book A", "author": "X",
+             "category": "C", "total_quantity": 5},
+            {"row": 3, "title": "Book B", "author": "Y",
+             "category": "C", "total_quantity": 3},
+        ]
+        book_service.import_books_batch(rows)
+        result = book_service.import_books_batch([
+            {"row": 2, "title": "Book A", "author": "X",
+             "category": "C", "total_quantity": 10},
+            {"row": 3, "title": "Book B", "author": "Y",
+             "category": "C", "total_quantity": 3},
+        ])
+        assert result["updated"] == 1
+        assert result["skipped"] == 1
+        assert len(book_service.get_books()) == 2

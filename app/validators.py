@@ -53,7 +53,20 @@ def validate_quantity(value, field_label: str = "Quantity") -> ValidationResult:
 # ---------------------------------------------------------------------------
 # Domain validators
 # ---------------------------------------------------------------------------
-def validate_book_form(title, total_quantity, available_quantity=None) -> ValidationResult:
+def validate_price(value) -> ValidationResult:
+    """Price must be a valid non-negative number."""
+    if value is None or str(value).strip() == "":
+        return ok()
+    try:
+        number = float(str(value).strip())
+    except (ValueError, TypeError):
+        return fail("Price must be a valid number.")
+    if number < 0:
+        return fail("Price cannot be negative.")
+    return ok()
+
+
+def validate_book_form(title, total_quantity, available_quantity=None, price=None) -> ValidationResult:
     """Validate the Add/Edit book form fields."""
     check = require_text(title, "Book title")
     if not check:
@@ -71,6 +84,10 @@ def validate_book_form(title, total_quantity, available_quantity=None) -> Valida
         available = int(str(available_quantity).strip())
         if available > total:
             return fail("Available quantity cannot be greater than total quantity.")
+
+    check = validate_price(price)
+    if not check:
+        return check
     return ok()
 
 

@@ -65,6 +65,14 @@ class TestValidateBookForm:
         result = validators.validate_book_form("Math", "5")
         assert result
 
+    def test_negative_price_fails(self):
+        result = validators.validate_book_form("Math", "5", price="-1")
+        assert not result
+
+    def test_valid_price_passes(self):
+        result = validators.validate_book_form("Math", "5", price="25.50")
+        assert result
+
 
 class TestValidateStudentForm:
     def test_empty_code_fails(self):

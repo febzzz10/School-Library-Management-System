@@ -8,16 +8,14 @@ context manager. Services build on top of this; UI never touches it directly.
 
 import logging
 import os
-import shutil
 import sqlite3
-import sys
 from contextlib import contextmanager
 
 from app import config, utils
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 
 class DatabaseError(Exception):
@@ -52,7 +50,7 @@ def get_connection() -> sqlite3.Connection:
     - Foreign keys are enforced (must be enabled per-connection in SQLite).
     """
     try:
-        conn = sqlite3.connect(config.DATABASE_PATH)
+        conn = sqlite3.connect(config.DATABASE_PATH, timeout=10)
     except sqlite3.Error as exc:  # pragma: no cover - defensive
         raise DatabaseError(f"Could not open database: {exc}") from exc
     conn.row_factory = sqlite3.Row
@@ -61,8 +59,7 @@ def get_connection() -> sqlite3.Connection:
 
 
 def initialize_database() -> None:
-    """Create folders, copy bundled DB on first frozen launch, and run the
-    schema so the app is ready to use.
+    """Create folders and run the schema so the app is ready to use.
 
     Safe to call on every startup: the schema uses ``CREATE TABLE IF NOT
     EXISTS`` and ``INSERT OR IGNORE`` so existing data is never overwritten.
@@ -70,41 +67,34 @@ def initialize_database() -> None:
     any pending schema migrations.
     """
     ensure_directories()
-    _maybe_copy_bundled_db()
     schema_sql = _load_schema_sql()
     conn = get_connection()
     try:
+        books_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='books'"
+        ).fetchone() is not None
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
         conn.executescript(schema_sql)
-        is_fresh = not conn.execute("PRAGMA user_version").fetchone()[0]
-        if is_fresh:
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        conn.commit()
-        _run_migrations(conn)
-        # Fresh databases also need the book_key index.
-        if is_fresh:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        if not books_exists:
+            # Fresh database: the schema is already current.
             conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_books_book_key "
                 "ON books(book_key) WHERE book_key IS NOT NULL"
             )
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
+        else:
+            if version == 0:
+                # Pre-versioning database: it is the v1 schema.
+                conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+            _run_migrations(conn)
     except sqlite3.Error as exc:
         conn.rollback()
         raise DatabaseError(f"Could not initialize database: {exc}") from exc
     finally:
         conn.close()
-
-
-def _maybe_copy_bundled_db() -> None:
-    """On the first launch of a packaged (.exe) build, copy the bundled
-    database from the PyInstaller temp folder to the writable app-data
-    directory so the user starts with any seed data we shipped."""
-    if not getattr(sys, "frozen", False):
-        return
-    if os.path.exists(config.DATABASE_PATH):
-        return
-    bundled = config.resource_path(os.path.join("database", "library.db"))
-    if os.path.exists(bundled):
-        shutil.copy2(bundled, config.DATABASE_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -183,6 +173,40 @@ def _migrate_v1_to_v2(conn):
                          (key, canonical["id"]))
             duplicates = [r for r in group if r["id"] != canonical["id"]]
             dup_ids = tuple(r["id"] for r in duplicates)
+            all_ids = tuple(r["id"] for r in group)
+
+            # Reassigning issues to one book can break the unique active-issue
+            # rule if a student held two duplicate copies. Flag instead of abort.
+            all_placeholders = ",".join("?" * len(all_ids))
+            conflict_count = conn.execute(
+                "SELECT COUNT(*) FROM ("
+                "SELECT student_id FROM book_issues "
+                f"WHERE status = 'ISSUED' AND book_id IN ({all_placeholders}) "
+                "GROUP BY student_id HAVING COUNT(DISTINCT book_id) > 1"
+                ")",
+                all_ids,
+            ).fetchone()[0]
+            if conflict_count:
+                conn.execute(
+                    "INSERT INTO migration_audit "
+                    "(migration_from, migration_to, table_name, row_id, "
+                    "column_name, old_value, new_value, status, reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (1, 2, "books", canonical["id"], "book_id",
+                     str(all_ids), str(canonical["id"]),
+                     "manual_review_required",
+                     f"{conflict_count} student(s) hold active issues on "
+                     "duplicate copies; merge skipped. Review these books "
+                     "manually."),
+                )
+                logger.warning(
+                    "v1→v2: skipped merging book group %s — %d student(s) "
+                    "hold active issues on duplicate copies",
+                    all_ids, conflict_count,
+                )
+                merged_review += 1
+                continue
+
             conn.execute(
                 "UPDATE book_issues SET book_id = ? WHERE book_id IN ({})".format(
                     ",".join("?" * len(dup_ids))
@@ -190,7 +214,6 @@ def _migrate_v1_to_v2(conn):
                 (canonical["id"], *dup_ids),
             )
 
-            all_ids = tuple(r["id"] for r in group)
             total = conn.execute(
                 "SELECT COALESCE(MAX(total_quantity), 0) FROM books "
                 "WHERE id IN ({})".format(",".join("?" * len(all_ids))),
@@ -337,9 +360,31 @@ def _migrate_v2_to_v3(conn):
     logger.info("Migration v2→v3 complete (%s)", ", ".join(parts))
 
 
+def _migrate_v3_to_v4(conn):
+    """Add the price column to existing books tables when missing."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
+    if "price" in columns:
+        logger.info("Migration v3→v4: price column already exists")
+        return
+    conn.execute("ALTER TABLE books ADD COLUMN price REAL NOT NULL DEFAULT 0.0")
+    logger.info("Migration v3→v4: added price column to books")
+
+
+def _migrate_v4_to_v5(conn):
+    """Add the stock_no column to existing books tables when missing."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
+    if "stock_no" in columns:
+        logger.info("Migration v4→v5: stock_no column already exists")
+        return
+    conn.execute("ALTER TABLE books ADD COLUMN stock_no TEXT")
+    logger.info("Migration v4→v5: added stock_no column to books")
+
+
 _MIGRATIONS: dict = {
     2: _migrate_v1_to_v2,
     3: _migrate_v2_to_v3,
+    4: _migrate_v3_to_v4,
+    5: _migrate_v4_to_v5,
 }
 
 
@@ -448,6 +493,8 @@ CREATE TABLE IF NOT EXISTS books (
     book_key TEXT,
     total_quantity INTEGER NOT NULL CHECK (total_quantity >= 0),
     available_quantity INTEGER NOT NULL CHECK (available_quantity >= 0),
+    price REAL NOT NULL DEFAULT 0.0,
+    stock_no TEXT,
     status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -525,7 +572,6 @@ INSERT OR IGNORE INTO settings (setting_key, setting_value) VALUES
 ('school_name', 'ABC Public School'),
 ('library_name', 'School Library'),
 ('default_due_days', '7'),
-('low_stock_limit', '2'),
 ('backup_path', 'backups'),
 ('export_path', 'exports');
 """

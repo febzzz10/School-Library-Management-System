@@ -69,6 +69,14 @@ class TestBackup:
         path = backup_service.backup_database()
         assert re.search(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}", path)
 
+    def test_relative_backup_folder_resolves_under_data_dir(self, fresh_db):
+        backup_service.set_backup_folder("mybackups")
+        try:
+            path = backup_service.backup_database()
+        finally:
+            backup_service.set_backup_folder(None)
+        assert path.startswith(os.path.join(config.DATA_DIR, "mybackups"))
+
 
 # ---------------------------------------------------------------------------
 # Restore tests
@@ -123,6 +131,27 @@ class TestRestore:
             backup_service.restore_database(path)
         os.unlink(path)
 
+    def test_failed_copy_leaves_live_db_intact(self, fresh_db, sample_book, monkeypatch):
+        """A half-finished copy must not damage the live database."""
+        backup_path = backup_service.backup_database()
+
+        def half_copy(src, dst, *args, **kwargs):
+            with open(src, "rb") as handle:
+                data = handle.read()
+            with open(dst, "wb") as handle:
+                handle.write(data[: len(data) // 2])
+            raise OSError("disk full")
+
+        monkeypatch.setattr(backup_service.shutil, "copy2", half_copy)
+        with pytest.raises(ServiceError, match="replacing"):
+            backup_service.restore_database(backup_path)
+
+        conn = sqlite3.connect(config.DATABASE_PATH)
+        count = conn.execute("SELECT COUNT(*) FROM books").fetchone()[0]
+        conn.close()
+        assert count == 1
+        assert not os.path.exists(config.DATABASE_PATH + ".restore-tmp")
+
     def test_after_restore_initialize_database_succeeds(self, fresh_db, sample_book):
         """Restore calls initialize_database; schema remains intact."""
         backup_path = backup_service.backup_database()
@@ -138,20 +167,10 @@ class TestRestore:
 
 
 # ---------------------------------------------------------------------------
-# List / display tests
+# Display tests
 # ---------------------------------------------------------------------------
 
-class TestListBackups:
-    def test_list_backups(self, fresh_db):
-        backup_service.backup_database()
-        backups = backup_service.list_backups()
-        assert len(backups) >= 1
-        assert all(os.path.isfile(p) for p in backups)
-
-    def test_list_backups_from_missing_dir(self, fresh_db):
-        backups = backup_service.list_backups("c:\\nonexistent_path_xyz")
-        assert backups == []
-
+class TestLastBackupDisplay:
     def test_last_backup_display_no_backups(self, fresh_db):
         display = backup_service.last_backup_display()
         assert "No backup" in display

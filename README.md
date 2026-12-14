@@ -4,7 +4,7 @@ An offline desktop application for managing school library operations. Built wit
 
 ## Features
 
-- **Dashboard** — Overview of library statistics (total books, available, issued, students, pending returns, overdue, low stock)
+- **Dashboard** — Overview of library statistics (total books, available, issued, students, pending returns, overdue)
 - **Books Management** — Add, edit, deactivate, search, filter, import/export books via Excel
 - **Student Management** — Add, edit, deactivate, search, import/export students via Excel, view issue history
 - **Issue Book** — Issue books to students with automatic quantity updates, duplicate prevention

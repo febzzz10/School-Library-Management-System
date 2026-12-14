@@ -4,7 +4,6 @@ import ctypes
 import logging
 import os
 import sys
-import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -87,6 +86,9 @@ if __name__ == "__main__":
         except Exception:
             logging.warning("Could not set AppUserModelID", exc_info=True)
 
+    app = QApplication(sys.argv)
+    app.setApplicationName(config.APP_NAME)
+
     try:
         database.initialize_database()
         database.check_integrity()
@@ -100,8 +102,6 @@ if __name__ == "__main__":
         )
         sys.exit(1)
 
-    app = QApplication(sys.argv)
-    app.setApplicationName(config.APP_NAME)
     app.setStyleSheet(global_stylesheet())
 
     icon_path = config.APP_ICON_PATH
